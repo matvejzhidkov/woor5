@@ -79,6 +79,15 @@ jobs:
           $pair = "$($env:NEXUS_USER):$($env:NEXUS_PASSWORD)"
           $headers = @{ Authorization = "Basic " + [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes($pair)) }
 
+          # Auth check with a clear message (lengths only, values stay hidden)
+          Write-Host "NEXUS_USER length: $($env:NEXUS_USER.Length), NEXUS_PASSWORD length: $($env:NEXUS_PASSWORD.Length)"
+          try {
+              Invoke-RestMethod -Uri "$base/service/rest/v1/search?repository=$($env:NEXUS_REPO)" -Headers $headers -UseBasicParsing | Out-Null
+          } catch {
+              Write-Host "::error::Nexus rejected NEXUS_USER/NEXUS_PASSWORD ($($_.Exception.Message)). Re-enter the secrets: user 'deployer' = 8 chars."
+              exit 1
+          }
+
           # Idempotency: if this version is already in Nexus, do not upload it again
           # (with Deploy policy Allow once / Release Nexus would reject a duplicate)
           $search = "$base/service/rest/v1/search?repository=$($env:NEXUS_REPO)&name=syspulse&version=$($env:PKG_VER)"
