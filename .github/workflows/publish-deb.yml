@@ -1,3 +1,5 @@
+# NOTE: keep this file ASCII-only. The runner saves PowerShell steps without BOM and
+# Windows PowerShell 5.1 then misreads any Cyrillic/UTF-8 text.
 name: Build & Publish syspulse .deb to Nexus (APT)
 
 on:
@@ -10,16 +12,16 @@ env:
   DEB_IMAGE: debian:bookworm-slim
   NEXUS_REPO: syspulse
   NEXUS_PORT: "8081"
-  APT_DIST: stable         # distribution, совпадает с настройкой Nexus
-  APT_COMPONENT: main      # component (Nexus использует main)
-  # Учётные данные только из GitHub Secrets (в логах маскируются)
+  APT_DIST: stable         # distribution, must match the Nexus repo setting
+  APT_COMPONENT: main      # component (Nexus uses main)
+  # Credentials come only from GitHub Secrets (masked in logs)
   NEXUS_HOST: ${{ secrets.NEXUS_HOST }}
   NEXUS_USER: ${{ secrets.NEXUS_USER }}
   NEXUS_PASSWORD: ${{ secrets.NEXUS_PASSWORD }}
 
 jobs:
   build-publish-verify:
-    runs-on: self-hosted   # раннер из Практики №3 (Windows + Docker Desktop)
+    runs-on: self-hosted   # runner from Practice 3 (Windows + Docker Desktop)
 
     defaults:
       run:
@@ -39,19 +41,19 @@ jobs:
           Remove-Item -Recurse -Force dist -ErrorAction SilentlyContinue
           New-Item -ItemType Directory dist | Out-Null
 
-      # ── 1. Build: статический бинарник linux/amd64 (Go внутри контейнера) ──
+      # --- 1. Build: static linux/amd64 binary (Go inside a container) ---
       - name: Build static Linux binary
         run: |
           docker run --rm -v "${PWD}:/src" -w /src `
             -e CGO_ENABLED=0 -e GOOS=linux -e GOARCH=amd64 `
             $env:GO_IMAGE go build -trimpath -o dist/syspulse .
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path dist/syspulse)) { Write-Host "::error::go build failed"; exit 1 }
-          # Проверяем, что бинарник действительно статический
+          # Check that the binary is really statically linked
           docker run --rm -v "${PWD}:/src" -w /src $env:DEB_IMAGE `
             sh -c 'apt-get update -qq >/dev/null && apt-get install -y -qq file >/dev/null && file dist/syspulse'
           Write-Host ("Binary built: dist/syspulse, {0:N0} KB" -f ((Get-Item dist/syspulse).Length / 1KB))
 
-      # ── 2. Package: .deb через dpkg-deb (версия берётся из main.go) ────
+      # --- 2. Package: .deb via dpkg-deb (version is taken from main.go) ---
       - name: Package as .deb
         id: pack
         run: |
@@ -67,7 +69,7 @@ jobs:
           "pkg_ver=$ver"  | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding ascii -Append
           "deb_path=$deb" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding ascii -Append
 
-      # ── 3. Publish: загрузка .deb в hosted APT-репозиторий Nexus ────────
+      # --- 3. Publish: upload .deb to the Nexus hosted APT repo ---
       - name: Upload .deb to Nexus (APT)
         env:
           PKG_VER: ${{ steps.pack.outputs.pkg_ver }}
@@ -77,14 +79,14 @@ jobs:
           $pair = "$($env:NEXUS_USER):$($env:NEXUS_PASSWORD)"
           $headers = @{ Authorization = "Basic " + [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes($pair)) }
 
-          # Идемпотентность: если эта версия уже лежит в Nexus — повторно не загружаем
-          # (при Deploy policy "Allow once"/Release Nexus отклонил бы дубликат)
+          # Idempotency: if this version is already in Nexus, do not upload it again
+          # (with Deploy policy Allow once / Release Nexus would reject a duplicate)
           $search = "$base/service/rest/v1/search?repository=$($env:NEXUS_REPO)&name=syspulse&version=$($env:PKG_VER)"
           $found = Invoke-RestMethod -Uri $search -Headers $headers -UseBasicParsing
           if ($found.items.Count -gt 0) {
-              Write-Host "syspulse $($env:PKG_VER) already exists in Nexus — upload skipped (idempotent re-run)."
+              Write-Host "syspulse $($env:PKG_VER) already exists in Nexus - upload skipped (idempotent re-run)."
           } else {
-              # Официальный способ загрузки в hosted APT Nexus: POST .deb в корень репозитория
+              # Official upload method for Nexus hosted APT: POST the .deb to the repo root
               curl.exe --fail --silent --show-error `
                 --user "$pair" `
                 -H "Content-Type: multipart/form-data" `
@@ -94,7 +96,7 @@ jobs:
               Write-Host "Package $(Split-Path $env:DEB_PATH -Leaf) deployed to Nexus APT repository '$($env:NEXUS_REPO)'."
           }
 
-          # Проверяем, что Nexus сгенерировал метаданные APT
+          # Check that Nexus generated the APT metadata
           $dist = "$base/repository/$($env:NEXUS_REPO)/dists/$($env:APT_DIST)"
           $ok = $false
           for ($i = 1; $i -le 10; $i++) {
@@ -113,18 +115,18 @@ jobs:
           Write-Host "---- Packages (syspulse) ----"
           Write-Host $packages
 
-      # ── 4. Verify: установка через apt в чистом ubuntu:22.04 ─────────────
+      # --- 4. Verify: install via apt in a clean ubuntu:22.04 ---
       - name: Verify install via apt in Ubuntu container
         env:
           PKG_VER: ${{ steps.pack.outputs.pkg_ver }}
         run: |
-          # Изнутри контейнера localhost — это сам контейнер, поэтому подменяем на хост Docker
+          # Inside a container localhost is the container itself, so use the Docker host
           $h = $env:NEXUS_HOST
           if ($h -in @("localhost", "127.0.0.1")) { $h = "host.docker.internal" }
           $env:NEXUS_URL = "http://$($h):$($env:NEXUS_PORT)"
           Write-Host "Installing syspulse $($env:PKG_VER) from $($env:NEXUS_URL) inside clean ubuntu:22.04..."
 
-          # -e VAR без значения передаёт переменную из окружения: пароль не попадает в командную строку
+          # -e VAR without a value passes it from the environment: the password is not on the command line
           docker run --rm `
             -e NEXUS_URL -e NEXUS_REPO -e APT_DIST -e APT_COMPONENT -e PKG_VER -e NEXUS_USER -e NEXUS_PASSWORD `
             -v "${PWD}/scripts:/scripts:ro" `
@@ -132,7 +134,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { Write-Host "::error::apt install verification failed"; exit 1 }
           Write-Host "Verification passed: syspulse installed from Nexus and runs correctly."
 
-      # ── 5. Артефакт .deb (для аудита) ───────────────────────────────────
+      # --- 5. .deb artifact (for audit) ---
       - name: Save .deb as artifact
         if: always()
         uses: actions/upload-artifact@v4
