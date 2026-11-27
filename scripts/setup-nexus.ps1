@@ -1,16 +1,17 @@
 <#
-  Разовая настройка Nexus для Практики №5 (запускать на машине с раннером, из корня репозитория):
+  One-time Nexus setup for Practice 5. Run on the runner machine from the repo root:
 
-    powershell -ExecutionPolicy Bypass -File scripts\setup-nexus.ps1 `
-      -AdminPassword "НовыйПарольАдмина" -DeployerPassword "ПарольДеплоера"
+    powershell -ExecutionPolicy Bypass -File scripts\setup-nexus.ps1 -AdminPassword "Admin123!" -DeployerPassword "Deploy123!"
 
-  Что делает (скрипт идемпотентный, его можно запускать повторно):
-    1. Поднимает Nexus 3 (nexus/docker-compose.yml) и ждёт готовности.
-    2. Меняет стартовый пароль admin на -AdminPassword (если ещё не менялся).
-    3. Генерирует GPG-ключ и создаёт hosted APT-репозиторий "syspulse"
-       (distribution: stable, Deploy policy: Allow).
-    4. Создаёт роль syspulse-deployer и пользователя deployer.
-    5. Включает анонимное чтение (чтобы apt мог работать и без логина).
+  Idempotent (safe to re-run):
+    1. Starts Nexus 3 (nexus/docker-compose.yml) and waits until it is ready.
+    2. Changes the initial admin password to -AdminPassword (if not changed yet).
+    3. Generates a GPG key and creates hosted APT repo "syspulse" (distribution: stable, Deploy policy: Allow).
+    4. Creates role syspulse-deployer and user deployer.
+    5. Enables anonymous read access.
+
+  NOTE: this file is intentionally ASCII-only: Windows PowerShell 5.1 reads scripts
+  without BOM in the ANSI code page and breaks on UTF-8 text.
 #>
 param(
     [Parameter(Mandatory = $true)] [string] $AdminPassword,
@@ -54,7 +55,7 @@ for ($i = 1; $i -le 60; $i++) {
 if (-not $ready) { throw "Nexus did not become ready" }
 Write-Host "Nexus is up"
 
-# 2. Пароль admin
+# 2. Admin password
 $admin = Get-AuthHeader "admin" $AdminPassword
 $adminOk = $true
 try { Invoke-RestMethod "$NexusUrl/service/rest/v1/security/users?userId=admin" -Headers $admin -UseBasicParsing | Out-Null }
@@ -69,7 +70,7 @@ if (-not $adminOk) {
         -Headers $init -ContentType "text/plain" -Body $AdminPassword -UseBasicParsing | Out-Null
 }
 
-# 3. APT-репозиторий
+# 3. APT repository
 if (Test-Exists "$NexusUrl/service/rest/v1/repositories/$RepoName" $admin) {
     Write-Host "Repository '$RepoName' already exists"
 } else {
@@ -88,7 +89,7 @@ if (Test-Exists "$NexusUrl/service/rest/v1/repositories/$RepoName" $admin) {
     } | Out-Null
 }
 
-# 4. Роль и пользователь deployer
+# 4. Role and deployer user
 $roleId = "syspulse-deployer"
 if (-not (Test-Exists "$NexusUrl/service/rest/v1/security/roles/$roleId" $admin)) {
     Write-Host "==> Creating role $roleId"
@@ -107,12 +108,12 @@ if (@($users | Where-Object { $_.userId -eq $DeployerUser }).Count -eq 0) {
         password = $DeployerPassword; status = "active"; roles = @($roleId)
     } | Out-Null
 } else {
-    Write-Host "User $DeployerUser exists — updating password"
+    Write-Host "User $DeployerUser exists - updating password"
     Invoke-RestMethod -Method Put "$NexusUrl/service/rest/v1/security/users/$DeployerUser/change-password" `
         -Headers $admin -ContentType "text/plain" -Body $DeployerPassword -UseBasicParsing | Out-Null
 }
 
-# 5. Анонимное чтение
+# 5. Anonymous read
 Invoke-Json Put "$NexusUrl/service/rest/v1/security/anonymous" $admin @{
     enabled = $true; userId = "anonymous"; realmName = "NexusAuthorizingRealm"
 } | Out-Null
