@@ -56,18 +56,53 @@ jobs:
       # --- 2. Package: .deb via dpkg-deb (version is taken from main.go) ---
       - name: Package as .deb
         id: pack
+        env:
+          PKG: syspulse
+          # Bash script for packaging. It runs INSIDE a debian container (Windows has no dpkg-deb).
+          # The tree is staged in /tmp of the container: on a Windows bind mount
+          # file modes (0755) are lost and dpkg-deb rejects the package.
+          PACK_SCRIPT: |
+            set -euo pipefail
+            ROOT="/tmp/build/${PKG}_${VER}_amd64"
+            DEB="dist/${PKG}_${VER}_amd64.deb"
+            rm -rf /tmp/build
+            mkdir -p "${ROOT}/DEBIAN" "${ROOT}/usr/bin"
+            install -m 0755 "dist/${PKG}" "${ROOT}/usr/bin/${PKG}"
+            SIZE=$(du -sk "${ROOT}/usr" | cut -f1)
+            {
+              echo "Package: ${PKG}"
+              echo "Version: ${VER}"
+              echo "Section: utils"
+              echo "Priority: optional"
+              echo "Architecture: amd64"
+              echo "Maintainer: DevOps Team <devops@example.com>"
+              echo "Installed-Size: ${SIZE}"
+              echo "Depends: libc6 (>= 2.17)"
+              echo "Description: Lightweight CLI tool for a system health snapshot"
+              echo " Reads /proc and reports uptime, load average and memory info."
+            } > "${ROOT}/DEBIAN/control"
+            chmod 0755 "${ROOT}/DEBIAN"
+            chmod 0644 "${ROOT}/DEBIAN/control"
+
+            dpkg-deb --build --root-owner-group "${ROOT}" "${DEB}"
+
+            echo "---- dpkg-deb --info ----";     dpkg-deb --info "${DEB}"
+            echo "---- dpkg-deb --contents ----"; dpkg-deb --contents "${DEB}"
         run: |
           $src = Get-Content main.go -Raw
           if ($src -notmatch 'const Version = "([0-9][0-9A-Za-z.+~-]*)"') { Write-Host "::error::Version not found in main.go"; exit 1 }
-          $ver = $Matches[1]
-          Write-Host "Building package syspulse version $ver"
+          $env:VER = $Matches[1]
+          Write-Host "Building package $($env:PKG) version $($env:VER)"
 
-          docker run --rm -v "${PWD}:/work" -w /work $env:DEB_IMAGE bash scripts/build-deb.sh $ver
-          $deb = "dist/syspulse_${ver}_amd64.deb"
+          # PACK_SCRIPT is passed as an env variable and fed to bash via a here-string
+          # (no nested double quotes: Windows PowerShell 5.1 breaks them in native args)
+          docker run --rm -v "${PWD}:/work" -w /work -e PKG -e VER -e PACK_SCRIPT $env:DEB_IMAGE `
+            bash -c 'bash -s <<< $PACK_SCRIPT'
+          $deb = "dist/$($env:PKG)_$($env:VER)_amd64.deb"
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path $deb)) { Write-Host "::error::dpkg-deb failed"; exit 1 }
 
-          "pkg_ver=$ver"  | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding ascii -Append
-          "deb_path=$deb" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding ascii -Append
+          "pkg_ver=$($env:VER)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding ascii -Append
+          "deb_path=$deb"       | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding ascii -Append
 
       # --- 3. Publish: upload .deb to the Nexus hosted APT repo ---
       - name: Upload .deb to Nexus (APT)
